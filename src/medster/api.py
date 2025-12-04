@@ -13,9 +13,19 @@ load_dotenv()
 app = FastAPI(title="Medster API", description="API for Medster Clinical Agent")
 
 # Enable CORS
+# Support both local development and production
+allowed_origins = [
+    "http://localhost:3000",  # Local development
+]
+
+# Add production frontend URL from environment variable
+production_frontend = os.getenv("FRONTEND_URL")
+if production_frontend:
+    allowed_origins.append(production_frontend)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
