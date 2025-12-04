@@ -1,0 +1,28 @@
+# .gcloudignore
+# Explicitly control what gets uploaded to Cloud Build
+# This overrides .gitignore
+
+# Git metadata
+.git/
+.gitignore
+
+# Python cache
+__pycache__/
+*.pyc
+.venv/
+
+# IDE
+.vscode/
+.idea/
+
+# Logs
+*.log
+
+# Frontend (deployed separately)
+frontend/
+
+# Reference code
+dexter-reference/
+
+# CRITICAL: Include coherent_data (override .gitignore)
+!coherent_data/
