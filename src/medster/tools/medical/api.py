@@ -4,23 +4,28 @@ import glob
 from typing import Optional, List
 from pathlib import Path
 
+# Import GCS storage module for cloud-aware data access
+from medster.utils.gcs_storage import (
+    load_patient_bundle as gcs_load_patient_bundle,
+    list_patients as gcs_list_patients,
+    load_csv_file,
+    get_storage_info,
+)
+
 ####################################
 # Coherent Data Set Configuration
 ####################################
 
-# Path to the Coherent Data Set FHIR bundles
+# Path to the Coherent Data Set FHIR bundles (for local fallback)
 # Download from: https://synthea.mitre.org/downloads (Coherent Dataset: 9 GB)
-COHERENT_DATA_PATH = os.getenv("COHERENT_DATA_PATH", "/Users/sbm4_mac/Desktop/Medster_dev/coherent_data/fhir")
-
-# Cache for loaded patient data
-_patient_cache = {}
+COHERENT_DATA_PATH = os.getenv("COHERENT_DATA_PATH", "./coherent_data/fhir")
 
 
 def load_patient_bundle(patient_id: str) -> Optional[dict]:
     """
     Load a patient's FHIR bundle from the Coherent Data Set.
 
-    The Coherent Data Set stores each patient as a separate JSON bundle file.
+    Uses GCS when deployed to Cloud Run, local filesystem otherwise.
 
     Args:
         patient_id: The patient's unique identifier
@@ -28,33 +33,14 @@ def load_patient_bundle(patient_id: str) -> Optional[dict]:
     Returns:
         dict: FHIR Bundle containing all patient resources, or None if not found
     """
-    if patient_id in _patient_cache:
-        return _patient_cache[patient_id]
-
-    data_path = Path(COHERENT_DATA_PATH)
-
-    # Try different file patterns used by Coherent Data Set
-    patterns = [
-        f"{patient_id}.json",
-        f"*{patient_id}*.json",
-        f"**/{patient_id}.json",
-        f"**/*{patient_id}*.json",
-    ]
-
-    for pattern in patterns:
-        matches = list(data_path.glob(pattern))
-        if matches:
-            with open(matches[0], 'r') as f:
-                bundle = json.load(f)
-                _patient_cache[patient_id] = bundle
-                return bundle
-
-    return None
+    return gcs_load_patient_bundle(patient_id)
 
 
 def list_available_patients(limit: Optional[int] = None) -> List[str]:
     """
     List available patient IDs in the Coherent Data Set.
+
+    Uses GCS when deployed to Cloud Run, local filesystem otherwise.
 
     Args:
         limit: Maximum number of patients to return. None returns all patients.
@@ -62,32 +48,7 @@ def list_available_patients(limit: Optional[int] = None) -> List[str]:
     Returns:
         List of patient IDs
     """
-    data_path = Path(COHERENT_DATA_PATH)
-    if not data_path.exists():
-        return []
-
-    patient_ids = []
-    for json_file in data_path.glob("**/*.json"):
-        # Extract patient ID from filename or bundle
-        try:
-            with open(json_file, 'r') as f:
-                bundle = json.load(f)
-                # Find Patient resource in bundle
-                for entry in bundle.get("entry", []):
-                    resource = entry.get("resource", {})
-                    if resource.get("resourceType") == "Patient":
-                        patient_ids.append(resource.get("id", json_file.stem))
-                        break
-                else:
-                    patient_ids.append(json_file.stem)
-        except:
-            patient_ids.append(json_file.stem)
-
-        # Only apply limit if specified
-        if limit is not None and len(patient_ids) >= limit:
-            break
-
-    return patient_ids
+    return gcs_list_patients(limit)
 
 
 def search_fhir(resource_type: str, **search_params) -> dict:

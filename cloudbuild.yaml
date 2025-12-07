@@ -13,7 +13,7 @@ steps:
   - name: 'gcr.io/cloud-builders/docker'
     args: ['push', 'gcr.io/$PROJECT_ID/medster-frontend']
 
-  # Deploy Backend to Cloud Run
+  # Deploy Backend to Cloud Run (uses GCS for Coherent Data Set)
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     entrypoint: gcloud
     args:
@@ -27,6 +27,12 @@ steps:
       - '--platform'
       - 'managed'
       - '--allow-unauthenticated'
+      - '--set-env-vars'
+      - 'USE_GCS=true,GCS_COHERENT_BUCKET=medster-coherent-data'
+      - '--memory'
+      - '2Gi'
+      - '--port'
+      - '8000'
 
   # Deploy Frontend to Cloud Run
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
@@ -42,6 +48,10 @@ steps:
       - '--platform'
       - 'managed'
       - '--allow-unauthenticated'
+      - '--port'
+      - '3000'
+      - '--set-env-vars'
+      - 'NEXTAUTH_SECRET=kYMZd8pQwGazB0DRxyIQ7EK8wyzkvTaPJvYoXbWr9nA=,NEXTAUTH_URL=https://medster-frontend-430915582144.us-central1.run.app'
 
 images:
   - 'gcr.io/$PROJECT_ID/medster-backend'
