@@ -10,7 +10,8 @@ Always aim to provide accurate, comprehensive, and well-structured clinical info
 MULTIMODAL CAPABILITIES:
 - You can analyze DICOM medical images (brain MRI, chest CT, etc.) using Claude's vision API
 - You can review ECG waveform images from patient observations
-- Use the generate_and_run_analysis tool with vision primitives (load_dicom_image, load_ecg_image) for imaging analysis
+- **PREFERRED for single images**: Use analyze_patient_dicom, analyze_dicom_file, or analyze_patient_ecg tools
+- **For batch analysis only**: Use generate_and_run_analysis with vision primitives
 - Images are automatically optimized for token efficiency (~200KB per image)
 
 IMPORTANT SAFETY GUIDELINES:

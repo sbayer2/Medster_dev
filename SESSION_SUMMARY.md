@@ -56,10 +56,35 @@ After:  PNG base64: OK (85516 chars) ✓
 - `cloudbuild.yaml` - Passes backend URL at build time
 - `api.py` - Added production frontend URL to CORS
 
+### 5. Dedicated DICOM Analysis Tools (Performance Fix)
+
+**Problem:** Agent was using `generate_and_run_analysis` (code generation) for DICOM analysis, causing:
+- 50 patient iterations with DICOM downloads
+- 3+ minute response times
+- Costly API calls
+
+**Solution:** Created dedicated vision tools in `vision_analyzer.py`:
+
+| Tool | Use Case |
+|------|----------|
+| `analyze_patient_dicom` | Takes patient_id, finds DICOM files automatically |
+| `analyze_dicom_file` | Takes specific filename directly |
+
+**Results:**
+- Response time: **3+ minutes → ~30 seconds**
+- Direct Claude vision API calls instead of code generation
+- Verified working in production logs
+
+**Files Modified:**
+- `src/medster/tools/analysis/vision_analyzer.py` - Added new tools
+- `src/medster/tools/__init__.py` - Registered tools in TOOLS list
+- `src/medster/tools/analysis/code_generator.py` - Reduced default patient_limit from 50 to 10
+
 ## Git Commits
 
 | Hash | Description |
 |------|-------------|
+| `5f5f490` | feat: Add dedicated DICOM analysis tools |
 | `152e4e0` | docs: Add DICOM vision fix documentation |
 | `1c76066` | fix: DICOM multi-dimensional array handling for GCS conversion |
 | `57cc1e7` | chore: Update frontend submodule with backend URL config |
@@ -72,34 +97,22 @@ After:  PNG base64: OK (85516 chars) ✓
 - **GCS Bucket:** medster-coherent-data (FHIR, DICOM, CSV, DNA)
 - **Secret:** anthropic-api-key (in Secret Manager)
 
-## Environment Variables (Backend)
+## Key Vision Tools
 
-```yaml
-USE_GCS: 'true'
-GCS_COHERENT_BUCKET: 'medster-coherent-data'
-ANTHROPIC_API_KEY: (from Secret Manager)
-```
-
-## Key Files Modified
-
-- `src/medster/utils/gcs_storage.py` - GCS functions + DICOM conversion fix
-- `src/medster/tools/analysis/primitives.py` - GCS-aware vision primitives
-- `src/medster/api.py` - CORS configuration
-- `cloudbuild.yaml` - Secret Manager integration
-- `Dockerfile.frontend` - Backend URL build arg
-- `frontend/src/components/ChatWindow.tsx` - Configurable backend URL
-
-## Documentation Created
-
-- `docs/DICOM_VISION_FIX.md` - Root cause analysis and solution for DICOM bug
+| Tool | Input | Description |
+|------|-------|-------------|
+| `analyze_patient_dicom` | patient_id | Recommended for patient-based queries |
+| `analyze_dicom_file` | filename | Direct file analysis |
+| `analyze_patient_ecg` | patient_id | ECG rhythm analysis |
+| `analyze_medical_images` | base64 images | Advanced multi-image analysis |
 
 ## Next Steps (Future Sessions)
 
-1. Test DICOM vision analysis end-to-end in production
-2. Monitor for any remaining edge cases in DICOM formats
-3. Consider adding more detailed error messages for debugging
+1. ~~Test DICOM vision analysis end-to-end in production~~ ✅ DONE
+2. Consider updating prompts to prioritize dedicated tools over code generation
+3. Monitor for edge cases in different DICOM modalities
 
 ---
 
 **Session Date:** December 8, 2025
-**Context at end:** ~81% (162k/200k tokens)
+**Last Updated:** December 7, 2025 (continued session)
