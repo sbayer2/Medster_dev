@@ -3,9 +3,17 @@ steps:
   - name: 'gcr.io/cloud-builders/docker'
     args: ['build', '-t', 'gcr.io/$PROJECT_ID/medster-backend', '-f', 'Dockerfile.backend', '.']
 
-  # Build Frontend
+  # Build Frontend (with backend URL baked in at build time)
   - name: 'gcr.io/cloud-builders/docker'
-    args: ['build', '-t', 'gcr.io/$PROJECT_ID/medster-frontend', '-f', 'Dockerfile.frontend', '.']
+    args:
+      - 'build'
+      - '-t'
+      - 'gcr.io/$PROJECT_ID/medster-frontend'
+      - '-f'
+      - 'Dockerfile.frontend'
+      - '--build-arg'
+      - 'NEXT_PUBLIC_BACKEND_URL=https://medster-backend-430915582144.us-central1.run.app'
+      - '.'
 
   # Push Images
   - name: 'gcr.io/cloud-builders/docker'
@@ -29,6 +37,8 @@ steps:
       - '--allow-unauthenticated'
       - '--set-env-vars'
       - 'USE_GCS=true,GCS_COHERENT_BUCKET=medster-coherent-data'
+      - '--set-secrets'
+      - 'ANTHROPIC_API_KEY=anthropic-api-key:latest'
       - '--memory'
       - '2Gi'
       - '--port'

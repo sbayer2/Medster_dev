@@ -369,6 +369,99 @@ def list_dicom_files(limit: Optional[int] = None) -> List[str]:
     return list_dicom_files_local(limit)
 
 
+def get_dicom_metadata_from_gcs(filename: str) -> Dict[str, Any]:
+    """
+    Get DICOM metadata by downloading file from GCS and parsing it.
+
+    Args:
+        filename: DICOM filename
+
+    Returns:
+        Dictionary with DICOM metadata
+    """
+    try:
+        import pydicom
+        from io import BytesIO
+
+        dicom_bytes = load_dicom_file(filename)
+        if not dicom_bytes:
+            return {"error": f"DICOM file not found: {filename}"}
+
+        # Parse DICOM from bytes
+        ds = pydicom.dcmread(BytesIO(dicom_bytes))
+
+        return {
+            "filename": filename,
+            "modality": getattr(ds, 'Modality', 'Unknown'),
+            "study_description": getattr(ds, 'StudyDescription', 'Unknown'),
+            "body_part": getattr(ds, 'BodyPartExamined', 'Unknown'),
+            "patient_name": str(getattr(ds, 'PatientName', 'Unknown')),
+            "patient_id": getattr(ds, 'PatientID', 'Unknown'),
+            "study_date": getattr(ds, 'StudyDate', 'Unknown'),
+            "series_description": getattr(ds, 'SeriesDescription', 'Unknown'),
+            "rows": getattr(ds, 'Rows', None),
+            "columns": getattr(ds, 'Columns', None),
+            "bits_stored": getattr(ds, 'BitsStored', None),
+        }
+    except Exception as e:
+        logger.error(f"Error getting DICOM metadata from GCS: {e}")
+        return {"error": str(e)}
+
+
+def convert_dicom_to_png_from_gcs(filename: str, target_size: tuple = (800, 800)) -> Optional[str]:
+    """
+    Download DICOM from GCS, convert to optimized PNG, return base64.
+
+    Args:
+        filename: DICOM filename in GCS
+        target_size: Target image dimensions
+
+    Returns:
+        Base64-encoded PNG string or None
+    """
+    try:
+        import pydicom
+        from io import BytesIO
+        from PIL import Image
+        import numpy as np
+        import base64
+
+        dicom_bytes = load_dicom_file(filename)
+        if not dicom_bytes:
+            return None
+
+        # Parse DICOM
+        ds = pydicom.dcmread(BytesIO(dicom_bytes))
+
+        # Get pixel data
+        pixel_array = ds.pixel_array
+
+        # Normalize to 0-255
+        if pixel_array.max() > 255:
+            pixel_array = ((pixel_array - pixel_array.min()) /
+                          (pixel_array.max() - pixel_array.min()) * 255).astype(np.uint8)
+
+        # Convert to PIL Image
+        img = Image.fromarray(pixel_array)
+
+        # Convert to RGB if grayscale
+        if img.mode != 'RGB':
+            img = img.convert('RGB')
+
+        # Resize
+        img.thumbnail(target_size, Image.Resampling.LANCZOS)
+
+        # Convert to base64 PNG
+        buffer = BytesIO()
+        img.save(buffer, format='PNG', optimize=True)
+        buffer.seek(0)
+
+        return base64.b64encode(buffer.read()).decode('utf-8')
+    except Exception as e:
+        logger.error(f"Error converting DICOM to PNG from GCS: {e}")
+        return None
+
+
 def clear_cache():
     """Clear all in-memory caches."""
     global _patient_cache, _patient_list_cache, _csv_cache
@@ -376,6 +469,103 @@ def clear_cache():
     _patient_list_cache = None
     _csv_cache.clear()
     logger.info("Cleared all storage caches")
+
+
+def load_dna_file_gcs(filename: str) -> Optional[str]:
+    """Load a DNA/genomic CSV file from GCS."""
+    client, bucket = get_gcs_client()
+    if not bucket:
+        return None
+
+    try:
+        blob = bucket.blob(f"dna/{filename}")
+        return blob.download_as_text()
+    except Exception as e:
+        logger.error(f"Error loading DNA file {filename} from GCS: {e}")
+        return None
+
+
+def load_dna_file_local(filename: str) -> Optional[str]:
+    """Load a DNA/genomic CSV file from local filesystem."""
+    dna_path = Path(LOCAL_DNA_PATH) / filename
+    if dna_path.exists():
+        return dna_path.read_text()
+    return None
+
+
+def load_dna_file(filename: str) -> Optional[str]:
+    """
+    Load a DNA/genomic file (auto-selects GCS or local).
+
+    Args:
+        filename: DNA filename (e.g., 'patient_uuid.csv')
+
+    Returns:
+        DNA file content as string or None
+    """
+    if USE_GCS:
+        result = load_dna_file_gcs(filename)
+        if result:
+            return result
+
+    return load_dna_file_local(filename)
+
+
+def list_dna_files_gcs(limit: Optional[int] = None) -> List[str]:
+    """List DNA files in GCS."""
+    client, bucket = get_gcs_client()
+    if not bucket:
+        return []
+
+    try:
+        files = []
+        blobs = bucket.list_blobs(prefix="dna/")
+
+        for blob in blobs:
+            if blob.name.endswith('.csv'):
+                filename = blob.name.split('/')[-1]
+                files.append(filename)
+
+                if limit and len(files) >= limit:
+                    break
+
+        return files
+    except Exception as e:
+        logger.error(f"Error listing DNA files from GCS: {e}")
+        return []
+
+
+def list_dna_files_local(limit: Optional[int] = None) -> List[str]:
+    """List DNA files in local filesystem."""
+    dna_path = Path(LOCAL_DNA_PATH)
+    if not dna_path.exists():
+        return []
+
+    files = []
+    for csv_file in dna_path.glob("*.csv"):
+        files.append(csv_file.name)
+        if limit and len(files) >= limit:
+            break
+
+    return files
+
+
+def list_dna_files(limit: Optional[int] = None) -> List[str]:
+    """
+    List available DNA/genomic files (auto-selects GCS or local).
+
+    Args:
+        limit: Maximum number of files to return
+
+    Returns:
+        List of DNA filenames
+    """
+    if USE_GCS:
+        result = list_dna_files_gcs(limit)
+        if result:
+            return result
+
+    return list_dna_files_local(limit)
 
 
 def get_storage_info() -> dict:
@@ -386,6 +576,7 @@ def get_storage_info() -> dict:
         "local_fhir_path": LOCAL_FHIR_PATH,
         "local_dicom_path": LOCAL_DICOM_PATH,
         "local_csv_path": LOCAL_CSV_PATH,
+        "local_dna_path": LOCAL_DNA_PATH,
         "cache_stats": {
             "patients_cached": len(_patient_cache),
             "csv_cached": len(_csv_cache),

@@ -1,6 +1,7 @@
 # Primitive functions for LLM-generated code
 # These are the building blocks the agent can compose into custom analysis
 
+import os
 from typing import List, Dict, Any, Optional
 from pathlib import Path
 from medster.tools.medical.api import (
@@ -14,6 +15,18 @@ from medster.config import (
     COHERENT_DICOM_PATH_ABS,
     COHERENT_CSV_PATH_ABS
 )
+# Import GCS storage functions for cloud-native data access
+from medster.utils.gcs_storage import (
+    USE_GCS,
+    list_dicom_files as gcs_list_dicom_files,
+    load_dicom_file as gcs_load_dicom_file,
+    get_dicom_metadata_from_gcs,
+    convert_dicom_to_png_from_gcs,
+    load_csv_file as gcs_load_csv_file,
+    list_dna_files as gcs_list_dna_files,
+    load_dna_file as gcs_load_dna_file,
+)
+# Local file utilities (used when USE_GCS=false)
 from medster.utils.image_utils import (
     dicom_to_base64_png,
     load_ecg_image_from_csv,
@@ -160,17 +173,23 @@ def aggregate_numeric(items: List[Dict], field: str) -> Dict[str, float]:
 
 def scan_dicom_directory() -> List[str]:
     """
-    Scan the DICOM directory and return all DICOM file paths.
+    Scan the DICOM directory and return all DICOM filenames.
+    Works with both local and GCS storage.
 
     Returns:
-        List of DICOM file paths as strings
+        List of DICOM filenames (not full paths in GCS mode)
 
     Example:
         dicom_files = scan_dicom_directory()
-        for dicom_path in dicom_files[:10]:  # Sample first 10
-            metadata = get_image_metadata(dicom_path)
-            print(f"Modality: {{metadata.get('modality')}}")
+        for filename in dicom_files[:10]:  # Sample first 10
+            metadata = get_dicom_metadata_from_path(filename)
+            print(f"Modality: {metadata.get('modality')}")
     """
+    if USE_GCS:
+        # Use GCS storage to list DICOM files
+        return gcs_list_dicom_files()
+
+    # Local mode: return full paths
     try:
         dicom_files = scan_all_dicom_files(COHERENT_DICOM_PATH_ABS)
         return [str(f) for f in dicom_files]
@@ -181,19 +200,20 @@ def scan_dicom_directory() -> List[str]:
 def find_patient_images(patient_id: str) -> Dict[str, Any]:
     """
     Find all available images for a patient (DICOM and ECG).
+    Works with both local and GCS storage.
 
     Args:
         patient_id: Patient UUID (FHIR)
 
     Returns:
-        Dictionary with 'dicom_files' (list of paths) and 'has_ecg' (bool)
+        Dictionary with 'dicom_files' (list of filenames) and 'has_ecg' (bool)
     """
     try:
         # Load patient FHIR bundle to get demographics
-        from medster.tools.medical.api import load_patient_bundle
-
         bundle = load_patient_bundle(patient_id)
         dicom_files = []
+        given_name = ""
+        family_name = ""
 
         if bundle:
             # Extract patient name from FHIR bundle
@@ -205,39 +225,56 @@ def find_patient_images(patient_id: str) -> Dict[str, Any]:
                 names = patient.get('name', [])
                 if names:
                     name_parts = names[0]
-                    given = name_parts.get('given', [''])[0] if name_parts.get('given') else ''
-                    family = name_parts.get('family', '')
+                    given_name = name_parts.get('given', [''])[0] if name_parts.get('given') else ''
+                    family_name = name_parts.get('family', '')
 
-                    # Match DICOM filename pattern: Given###_Family###_UUID...
-                    # Try various pattern combinations
-                    patterns = [
-                        f"{given}*_{family}*",  # Full names
-                        f"*{given}*{family}*",  # Name anywhere
-                    ]
+        if USE_GCS:
+            # GCS mode: search through GCS-hosted DICOM files
+            all_dicom_files = gcs_list_dicom_files()
 
-                    for pattern in patterns:
-                        matched_files = list(COHERENT_DICOM_PATH_ABS.glob(f"{pattern}.dcm"))
-                        if matched_files:
-                            dicom_files = matched_files
-                            break
+            # Match by patient name pattern in filename
+            if given_name and family_name:
+                for filename in all_dicom_files:
+                    # DICOM filename pattern: Given###_Family###_UUID.dcm
+                    if given_name.lower() in filename.lower() and family_name.lower() in filename.lower():
+                        dicom_files.append(filename)
 
-        # Fallback: try UUID direct match (might work for some datasets)
-        if not dicom_files:
-            dicom_files = find_patient_dicom_files(COHERENT_DICOM_PATH_ABS, patient_id)
+            # Also try matching by patient_id in filename
+            if not dicom_files:
+                for filename in all_dicom_files:
+                    if patient_id in filename:
+                        dicom_files.append(filename)
+        else:
+            # Local mode: use filesystem glob
+            if given_name and family_name:
+                patterns = [
+                    f"{given_name}*_{family_name}*",
+                    f"*{given_name}*{family_name}*",
+                ]
+                for pattern in patterns:
+                    matched_files = list(COHERENT_DICOM_PATH_ABS.glob(f"{pattern}.dcm"))
+                    if matched_files:
+                        dicom_files = [str(f) for f in matched_files]
+                        break
 
-        # Check for ECG
-        ecg_path = COHERENT_CSV_PATH_ABS / "observations.csv"
+            # Fallback: try UUID direct match
+            if not dicom_files:
+                local_files = find_patient_dicom_files(COHERENT_DICOM_PATH_ABS, patient_id)
+                dicom_files = [str(f) for f in local_files]
+
+        # Check for ECG (works in both modes now)
         has_ecg = False
         try:
-            ecg_image = load_ecg_image_from_csv(ecg_path, patient_id)
+            ecg_image = load_ecg_image(patient_id)
             has_ecg = ecg_image is not None
         except Exception:
             pass
 
         return {
-            "dicom_files": [str(f) for f in dicom_files],
+            "dicom_files": dicom_files,
             "dicom_count": len(dicom_files),
-            "has_ecg": has_ecg
+            "has_ecg": has_ecg,
+            "storage_mode": "gcs" if USE_GCS else "local"
         }
     except Exception as e:
         return {"error": str(e), "dicom_files": [], "dicom_count": 0, "has_ecg": False}
@@ -246,6 +283,7 @@ def find_patient_images(patient_id: str) -> Dict[str, Any]:
 def load_dicom_image(patient_id: str, image_index: int = 0) -> Optional[str]:
     """
     Load a DICOM image for a patient as optimized base64 PNG.
+    Works with both local and GCS storage.
 
     Args:
         patient_id: Patient UUID
@@ -255,24 +293,102 @@ def load_dicom_image(patient_id: str, image_index: int = 0) -> Optional[str]:
         Base64-encoded PNG string, or None if not found
     """
     try:
-        dicom_files = find_patient_dicom_files(COHERENT_DICOM_PATH_ABS, patient_id)
+        # First find the patient's DICOM files
+        image_info = find_patient_images(patient_id)
+        dicom_files = image_info.get("dicom_files", [])
 
         if not dicom_files or image_index >= len(dicom_files):
             return None
 
-        image_path = dicom_files[image_index]
-        base64_png = dicom_to_base64_png(image_path, target_size=(800, 800), quality=85)
+        filename = dicom_files[image_index]
 
-        return base64_png
+        if USE_GCS:
+            # Use GCS conversion function
+            return convert_dicom_to_png_from_gcs(filename)
+        else:
+            # Local mode: use local file path
+            return dicom_to_base64_png(filename, target_size=(800, 800), quality=85)
 
     except Exception as e:
         print(f"Error loading DICOM image: {e}")
         return None
 
 
+def load_dicom_image_by_filename(filename: str) -> Optional[str]:
+    """
+    Load a DICOM image by filename (for direct file access).
+    Works with both local and GCS storage.
+
+    Args:
+        filename: DICOM filename
+
+    Returns:
+        Base64-encoded PNG string, or None if not found
+    """
+    try:
+        if USE_GCS:
+            return convert_dicom_to_png_from_gcs(filename)
+        else:
+            # Local mode: construct full path
+            filepath = COHERENT_DICOM_PATH_ABS / filename
+            if filepath.exists():
+                return dicom_to_base64_png(str(filepath), target_size=(800, 800), quality=85)
+            return None
+    except Exception as e:
+        print(f"Error loading DICOM image by filename: {e}")
+        return None
+
+
+def _extract_ecg_from_csv_content(csv_content: str, patient_id: str) -> Optional[str]:
+    """
+    Extract ECG base64 image from observations.csv content.
+
+    Args:
+        csv_content: Raw CSV content as string
+        patient_id: Patient UUID to find
+
+    Returns:
+        Base64-encoded PNG string, or None if not found
+    """
+    import csv
+    from io import StringIO
+
+    try:
+        reader = csv.DictReader(StringIO(csv_content))
+
+        for row in reader:
+            # ECG observations have LOINC code 29303009 (Electrocardiographic procedure)
+            # or contain base64-encoded image data in the VALUE field
+            row_patient = row.get('PATIENT', '')
+
+            if patient_id in row_patient:
+                # Check for ECG observation
+                description = row.get('DESCRIPTION', '').lower()
+                code = row.get('CODE', '')
+                value = row.get('VALUE', '')
+
+                # ECG entries typically have base64 PNG data
+                if 'electrocardiogram' in description or code == '29303009':
+                    # Value should contain base64 PNG data
+                    if value and len(value) > 100:  # Base64 images are typically long
+                        # Check if it's base64 encoded
+                        if value.startswith('data:image'):
+                            # Extract base64 from data URL
+                            return value.split(',')[1] if ',' in value else value
+                        else:
+                            # Assume raw base64
+                            return value
+
+        return None
+    except Exception as e:
+        print(f"Error extracting ECG from CSV: {e}")
+        return None
+
+
 def load_ecg_image(patient_id: str) -> Optional[str]:
     """
     Load ECG image for a patient from observations.csv.
+    Works with both local and GCS storage.
 
     Args:
         patient_id: Patient UUID
@@ -281,8 +397,16 @@ def load_ecg_image(patient_id: str) -> Optional[str]:
         Base64-encoded PNG string, or None if not found
     """
     try:
-        ecg_path = COHERENT_CSV_PATH_ABS / "observations.csv"
-        return load_ecg_image_from_csv(ecg_path, patient_id)
+        if USE_GCS:
+            # Load observations.csv from GCS and parse ECG
+            csv_content = gcs_load_csv_file("observations.csv")
+            if csv_content:
+                return _extract_ecg_from_csv_content(csv_content, patient_id)
+            return None
+        else:
+            # Local mode
+            ecg_path = COHERENT_CSV_PATH_ABS / "observations.csv"
+            return load_ecg_image_from_csv(ecg_path, patient_id)
     except Exception as e:
         print(f"Error loading ECG image: {e}")
         return None
@@ -291,6 +415,7 @@ def load_ecg_image(patient_id: str) -> Optional[str]:
 def get_dicom_metadata(patient_id: str, image_index: int = 0) -> Dict[str, Any]:
     """
     Get metadata for a patient's DICOM image.
+    Works with both local and GCS storage.
 
     Args:
         patient_id: Patient UUID
@@ -300,23 +425,33 @@ def get_dicom_metadata(patient_id: str, image_index: int = 0) -> Dict[str, Any]:
         Dictionary with modality, study description, dimensions, etc.
     """
     try:
-        dicom_files = find_patient_dicom_files(COHERENT_DICOM_PATH_ABS, patient_id)
+        # First find the patient's DICOM files
+        image_info = find_patient_images(patient_id)
+        dicom_files = image_info.get("dicom_files", [])
 
         if not dicom_files or image_index >= len(dicom_files):
-            return {"error": "Image not found"}
+            return {"error": "Image not found", "patient_id": patient_id}
 
-        return get_image_metadata(dicom_files[image_index])
+        filename = dicom_files[image_index]
+
+        if USE_GCS:
+            # Use GCS metadata function
+            return get_dicom_metadata_from_gcs(filename)
+        else:
+            # Local mode: use local file
+            return get_image_metadata(Path(filename) if not isinstance(filename, Path) else filename)
 
     except Exception as e:
-        return {"error": str(e)}
+        return {"error": str(e), "patient_id": patient_id}
 
 
 def get_dicom_metadata_from_path(dicom_path: str) -> Dict[str, Any]:
     """
-    Get metadata for a DICOM file from its path.
+    Get metadata for a DICOM file from its path or filename.
+    Works with both local and GCS storage.
 
     Args:
-        dicom_path: Full path to DICOM file (as string)
+        dicom_path: Full path to DICOM file (local) or filename (GCS)
 
     Returns:
         Dictionary with modality, study description, dimensions, etc.
@@ -328,10 +463,16 @@ def get_dicom_metadata_from_path(dicom_path: str) -> Dict[str, Any]:
             print(f"Modality: {metadata.get('modality')}")
     """
     try:
-        from pathlib import Path
-        return get_image_metadata(Path(dicom_path))
+        if USE_GCS:
+            # In GCS mode, dicom_path is a filename
+            # Extract just the filename if full path provided
+            filename = dicom_path.split('/')[-1] if '/' in dicom_path else dicom_path
+            return get_dicom_metadata_from_gcs(filename)
+        else:
+            # Local mode: use full path
+            return get_image_metadata(Path(dicom_path))
     except Exception as e:
-        return {"error": str(e)}
+        return {"error": str(e), "path": dicom_path}
 
 
 def analyze_image_with_llm(image_base64: str, prompt: str) -> str:

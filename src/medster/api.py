@@ -16,11 +16,12 @@ app = FastAPI(title="Medster API", description="API for Medster Clinical Agent")
 # Support both local development and production
 allowed_origins = [
     "http://localhost:3000",  # Local development
+    "https://medster-frontend-430915582144.us-central1.run.app",  # Cloud Run production
 ]
 
-# Add production frontend URL from environment variable
+# Add additional production frontend URL from environment variable
 production_frontend = os.getenv("FRONTEND_URL")
-if production_frontend:
+if production_frontend and production_frontend not in allowed_origins:
     allowed_origins.append(production_frontend)
 
 app.add_middleware(
