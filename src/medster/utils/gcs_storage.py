@@ -421,6 +421,7 @@ def convert_dicom_to_png_from_gcs(filename: str, target_size: tuple = (800, 800)
     """
     try:
         import pydicom
+        from pydicom.pixel_data_handlers.util import apply_voi_lut
         from io import BytesIO
         from PIL import Image
         import numpy as np
@@ -428,6 +429,7 @@ def convert_dicom_to_png_from_gcs(filename: str, target_size: tuple = (800, 800)
 
         dicom_bytes = load_dicom_file(filename)
         if not dicom_bytes:
+            logger.warning(f"Could not load DICOM bytes for: {filename}")
             return None
 
         # Parse DICOM
@@ -436,10 +438,38 @@ def convert_dicom_to_png_from_gcs(filename: str, target_size: tuple = (800, 800)
         # Get pixel data
         pixel_array = ds.pixel_array
 
-        # Normalize to 0-255
-        if pixel_array.max() > 255:
-            pixel_array = ((pixel_array - pixel_array.min()) /
-                          (pixel_array.max() - pixel_array.min()) * 255).astype(np.uint8)
+        # Handle multi-dimensional arrays (3D volumes, unusual shapes)
+        # Squeeze single-frame dimensions: (1, 1, 256) → (256,) or (256, 256, 1) → (256, 256)
+        while pixel_array.ndim > 2 and 1 in pixel_array.shape:
+            pixel_array = np.squeeze(pixel_array)
+
+        # If still 3D (true multi-frame), take middle slice
+        if pixel_array.ndim == 3:
+            middle_slice = pixel_array.shape[0] // 2
+            pixel_array = pixel_array[middle_slice, :, :]
+
+        # If 1D (unusual format), try to reshape to square
+        if pixel_array.ndim == 1:
+            size = int(np.sqrt(len(pixel_array)))
+            if size * size == len(pixel_array):
+                pixel_array = pixel_array.reshape(size, size)
+            else:
+                logger.warning(f"Cannot reshape 1D array of length {len(pixel_array)} to square")
+                return None
+
+        # Apply VOI LUT if available (improves contrast)
+        try:
+            pixel_array = apply_voi_lut(pixel_array, ds)
+        except Exception:
+            pass  # Use raw pixel data if VOI LUT fails
+
+        # Normalize to 0-255 range
+        if pixel_array.size > 0:
+            pixel_array = pixel_array - pixel_array.min()
+            if pixel_array.max() > 0:
+                pixel_array = (pixel_array / pixel_array.max() * 255).astype(np.uint8)
+            else:
+                pixel_array = pixel_array.astype(np.uint8)
 
         # Convert to PIL Image
         img = Image.fromarray(pixel_array)
@@ -448,7 +478,7 @@ def convert_dicom_to_png_from_gcs(filename: str, target_size: tuple = (800, 800)
         if img.mode != 'RGB':
             img = img.convert('RGB')
 
-        # Resize
+        # Resize for token efficiency
         img.thumbnail(target_size, Image.Resampling.LANCZOS)
 
         # Convert to base64 PNG
