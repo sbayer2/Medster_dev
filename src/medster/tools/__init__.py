@@ -38,6 +38,8 @@ from medster.tools.analysis.code_generator import (
 
 # Import vision analysis tools
 from medster.tools.analysis.vision_analyzer import (
+    analyze_patient_dicom,
+    analyze_dicom_file,
     analyze_patient_ecg,
     analyze_medical_images,
 )
@@ -75,6 +77,8 @@ TOOLS: list[Callable[..., any]] = [
     generate_and_run_analysis,
 
     # Vision analysis for medical images
-    analyze_patient_ecg,  # Simple: takes patient_id, loads image internally
+    analyze_patient_dicom,  # RECOMMENDED: takes patient_id, analyzes DICOM image
+    analyze_dicom_file,  # Direct: analyze specific DICOM file by filename
+    analyze_patient_ecg,  # Simple: takes patient_id, loads ECG internally
     analyze_medical_images,  # Advanced: takes raw base64 image data
 ]

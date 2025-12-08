@@ -11,9 +11,231 @@ from medster.model import call_llm
 from medster.tools.analysis.primitives import (
     load_ecg_image,
     load_dicom_image,
+    load_dicom_image_by_filename,
     find_patient_images,
+    get_dicom_metadata,
+    get_dicom_metadata_from_path,
+    scan_dicom_directory,
     analyze_ecg_for_rhythm
 )
+
+
+class PatientDICOMAnalysisInput(BaseModel):
+    """Input schema for patient DICOM analysis."""
+
+    patient_id: str = Field(
+        description="Patient UUID to analyze DICOM images for"
+    )
+    clinical_question: str = Field(
+        default="Analyze this medical image and describe any abnormal findings, masses, hemorrhage, or other clinically significant observations",
+        description="Specific clinical question about the image"
+    )
+    image_index: int = Field(
+        default=0,
+        description="Which image to analyze if patient has multiple (0 for first)"
+    )
+    clinical_context: str = Field(
+        default="",
+        description="Optional clinical context (e.g., 'Patient with history of stroke')"
+    )
+
+
+class DICOMFileAnalysisInput(BaseModel):
+    """Input schema for analyzing a specific DICOM file."""
+
+    filename: str = Field(
+        description="DICOM filename to analyze (from scan_dicom_directory or find_patient_images)"
+    )
+    clinical_question: str = Field(
+        default="Analyze this medical image and describe any abnormal findings",
+        description="Specific clinical question about the image"
+    )
+    clinical_context: str = Field(
+        default="",
+        description="Optional clinical context"
+    )
+
+
+@tool(args_schema=PatientDICOMAnalysisInput)
+def analyze_patient_dicom(
+    patient_id: str,
+    clinical_question: str = "Analyze this medical image and describe any abnormal findings, masses, hemorrhage, or other clinically significant observations",
+    image_index: int = 0,
+    clinical_context: str = ""
+) -> dict:
+    """
+    Analyze a patient's DICOM image using Claude's vision API.
+
+    This is the RECOMMENDED tool for DICOM/MRI/CT analysis. It:
+    1. Finds the patient's DICOM files
+    2. Loads and converts the image (handles GCS automatically)
+    3. Gets metadata (modality, body part, etc.)
+    4. Sends to Claude vision API for analysis
+
+    Use this instead of generate_and_run_analysis for simple DICOM queries.
+    Much faster and more reliable than code generation.
+
+    Returns structured analysis with findings and metadata.
+    """
+    try:
+        # Find patient's images
+        image_info = find_patient_images(patient_id)
+
+        if image_info.get("error"):
+            return {
+                "status": "error",
+                "patient_id": patient_id,
+                "error": image_info["error"]
+            }
+
+        if image_info.get("dicom_count", 0) == 0:
+            return {
+                "status": "error",
+                "patient_id": patient_id,
+                "error": "No DICOM images found for this patient"
+            }
+
+        # Get metadata
+        metadata = get_dicom_metadata(patient_id, image_index)
+
+        # Load image as base64 PNG
+        image_base64 = load_dicom_image(patient_id, image_index)
+
+        if not image_base64:
+            return {
+                "status": "error",
+                "patient_id": patient_id,
+                "error": "Failed to load DICOM image - conversion failed",
+                "metadata": metadata
+            }
+
+        # Build prompt
+        context_str = f"\nClinical context: {clinical_context}" if clinical_context else ""
+        modality = metadata.get("modality", "Unknown")
+        body_part = metadata.get("body_part", "Unknown")
+        study_desc = metadata.get("study_description", "Unknown")
+
+        prompt = f"""Analyze this medical image for clinical decision support.
+
+Patient ID: {patient_id}
+Modality: {modality}
+Body Part: {body_part}
+Study Description: {study_desc}{context_str}
+
+Clinical Question: {clinical_question}
+
+Provide:
+1. Image quality assessment
+2. Key anatomical structures visible
+3. Abnormal findings (masses, hemorrhage, fractures, etc.)
+4. Direct answer to the clinical question
+5. Any critical findings requiring immediate attention
+
+Be specific and clinically relevant."""
+
+        # Call vision API
+        response = call_llm(
+            prompt=prompt,
+            images=[image_base64],
+            model="claude-sonnet-4.5"
+        )
+
+        analysis_text = response.content if hasattr(response, 'content') else str(response)
+
+        return {
+            "status": "success",
+            "patient_id": patient_id,
+            "image_index": image_index,
+            "total_images": image_info.get("dicom_count", 0),
+            "modality": modality,
+            "body_part": body_part,
+            "study_description": study_desc,
+            "clinical_question": clinical_question,
+            "vision_analysis": analysis_text,
+            "metadata": metadata
+        }
+
+    except Exception as e:
+        return {
+            "status": "error",
+            "patient_id": patient_id,
+            "error": f"DICOM analysis failed: {str(e)}"
+        }
+
+
+@tool(args_schema=DICOMFileAnalysisInput)
+def analyze_dicom_file(
+    filename: str,
+    clinical_question: str = "Analyze this medical image and describe any abnormal findings",
+    clinical_context: str = ""
+) -> dict:
+    """
+    Analyze a specific DICOM file by filename.
+
+    Use this when you have a specific filename from scan_dicom_directory()
+    or find_patient_images() and want to analyze it directly.
+
+    Faster than analyze_patient_dicom when you already know the filename.
+    """
+    try:
+        # Get metadata
+        metadata = get_dicom_metadata_from_path(filename)
+
+        if metadata.get("error"):
+            return {
+                "status": "error",
+                "filename": filename,
+                "error": metadata["error"]
+            }
+
+        # Load image
+        image_base64 = load_dicom_image_by_filename(filename)
+
+        if not image_base64:
+            return {
+                "status": "error",
+                "filename": filename,
+                "error": "Failed to load DICOM image"
+            }
+
+        # Build prompt
+        context_str = f"\nClinical context: {clinical_context}" if clinical_context else ""
+        modality = metadata.get("modality", "Unknown")
+        body_part = metadata.get("body_part", "Unknown")
+
+        prompt = f"""Analyze this medical image.
+
+Filename: {filename}
+Modality: {modality}
+Body Part: {body_part}{context_str}
+
+{clinical_question}
+
+Provide specific clinical findings."""
+
+        response = call_llm(
+            prompt=prompt,
+            images=[image_base64],
+            model="claude-sonnet-4.5"
+        )
+
+        analysis_text = response.content if hasattr(response, 'content') else str(response)
+
+        return {
+            "status": "success",
+            "filename": filename,
+            "modality": modality,
+            "body_part": body_part,
+            "vision_analysis": analysis_text,
+            "metadata": metadata
+        }
+
+    except Exception as e:
+        return {
+            "status": "error",
+            "filename": filename,
+            "error": f"Analysis failed: {str(e)}"
+        }
 
 
 class PatientECGAnalysisInput(BaseModel):

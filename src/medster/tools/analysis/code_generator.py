@@ -7,6 +7,11 @@ from pydantic import BaseModel, Field
 import traceback
 import logging
 from datetime import datetime
+import signal
+import threading
+
+# Timeout for code execution (seconds)
+CODE_EXECUTION_TIMEOUT = 120  # 2 minutes max
 
 from medster.tools.analysis.primitives import (
     get_patients,
@@ -37,6 +42,11 @@ from medster.tools.analysis.primitives import (
 # Input Schema
 ####################################
 
+class CodeExecutionTimeout(Exception):
+    """Raised when code execution exceeds timeout."""
+    pass
+
+
 class CodeGenerationInput(BaseModel):
     analysis_description: str = Field(
         description="Natural language description of the analysis to perform. Be specific about what data to collect and how to aggregate it."
@@ -45,8 +55,8 @@ class CodeGenerationInput(BaseModel):
         description=f"Python code to execute using these primitives:\n{PRIMITIVES_SPEC}\nThe code must define a function called 'analyze()' that returns a dict with results."
     )
     patient_limit: int = Field(
-        default=50,
-        description="Maximum number of patients to analyze (for performance)."
+        default=10,  # Reduced from 50 - vision analysis is expensive!
+        description="Maximum number of patients to analyze. Keep LOW (5-10) for vision/DICOM analysis to avoid timeouts."
     )
 
 
