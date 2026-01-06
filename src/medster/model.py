@@ -62,11 +62,15 @@ def call_llm(
         # Multimodal message with images
         content_parts: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
 
-        # Add each image to content
+        # Add each image to content (Anthropic native format)
         for img_base64 in images:
             content_parts.append({
-                "type": "image_url",
-                "image_url": {"url": f"data:image/png;base64,{img_base64}"}
+                "type": "image",
+                "source": {
+                    "type": "base64",
+                    "media_type": "image/png",
+                    "data": img_base64
+                }
             })
 
         # Create multimodal message

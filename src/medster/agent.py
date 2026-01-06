@@ -254,12 +254,12 @@ Task Plan:
 
                     action_sig = f"{tool_name}:{optimized_args}"
 
-                    # Loop detection
+                    # Loop detection - abort if same action repeated 3+ times consecutively
                     last_actions.append(action_sig)
                     if len(last_actions) > 4:
                         last_actions = last_actions[-4:]
-                    if len(set(last_actions)) == 1 and len(last_actions) == 4:
-                        self.logger._log("Detected repeating action - aborting to avoid loop.")
+                    if len(set(last_actions)) == 1 and len(last_actions) >= 3:
+                        self.logger._log("Detected repeating action (3+ identical calls) - aborting to avoid loop.")
                         error_msg = f"Analysis stopped: The system detected a repeating pattern and aborted to prevent an infinite loop. The task '{task.description}' may need to be reformulated or broken down differently."
                         task_outputs.append(error_msg)
                         # Generate answer with what we have so far
