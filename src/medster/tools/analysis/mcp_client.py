@@ -176,7 +176,7 @@ def analyze_medical_document(
                         endpoint,
                         json=mcp_request,  # JSON-RPC format
                         headers=headers,
-                        timeout=180  # 3 minutes for complex analysis
+                        timeout=60  # 1 minute timeout (reduced from 3 min for better UX)
                     )
                     mcp_log(f"[MCP] Response status: {response.status_code}")
                     mcp_log(f"[MCP] Response headers: {dict(response.headers)}")
@@ -310,7 +310,7 @@ def analyze_medical_document(
                         break  # Try next endpoint
 
                 except requests.exceptions.Timeout:
-                    last_error = f"Timeout after 180s (attempt {retry + 1})"
+                    last_error = f"Timeout after 60s (attempt {retry + 1})"
                     mcp_log(f"[MCP] Timeout on attempt {retry + 1}/{max_retries}")
                     if retry < max_retries - 1:
                         wait_time = 5 * (retry + 1)  # 5s, 10s backoff
