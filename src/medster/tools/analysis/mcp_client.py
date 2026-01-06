@@ -24,7 +24,8 @@ import sys
 ####################################
 
 # Your FastMCP medical analysis server endpoint
-MCP_SERVER_URL = os.getenv("MCP_SERVER_URL", "https://Medical-agent-server.fastmcp.app")
+# Note: FastMCP servers use /mcp endpoint for JSON-RPC
+MCP_SERVER_URL = os.getenv("MCP_SERVER_URL", "https://Medical-agent-server.fastmcp.app/mcp")
 
 # MCP API Key for authentication
 MCP_API_KEY = os.getenv("MCP_API_KEY", "")
