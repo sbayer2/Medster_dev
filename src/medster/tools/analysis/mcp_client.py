@@ -18,6 +18,11 @@ import os
 import requests
 import json
 import sys
+import logging
+
+# Configure module logger
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.DEBUG)
 
 ####################################
 # MCP Server Configuration
@@ -198,15 +203,29 @@ def analyze_medical_document(
                                 if line.startswith("data:"):
                                     json_str = line[5:].strip()  # Remove "data:" prefix
                                     mcp_log(f"[MCP] Found data line, length: {len(json_str)} chars")
-                                    result = json.loads(json_str)
-                                    mcp_log(f"[MCP] Successfully parsed JSON-RPC response")
+                                    try:
+                                        result = json.loads(json_str)
+                                        mcp_log(f"[MCP] Successfully parsed JSON-RPC response")
+                                    except json.JSONDecodeError as e:
+                                        logger.error(f"JSON parsing error in SSE data: {e}")
+                                        mcp_log(f"[MCP] JSON parsing error: {e}")
+                                        mcp_log(f"[MCP] Malformed JSON (first 200 chars): {json_str[:200]}")
+                                        result = {"error": f"JSON parsing error: {str(e)}", "raw_data": json_str[:500]}
                                     break
                             else:
+                                logger.warning("No data line found in SSE response")
+                                mcp_log(f"[MCP] No data line in SSE response")
                                 result = {"error": "No data in SSE response"}
                         else:
                             # Regular JSON response
                             mcp_log(f"[MCP] Parsing as regular JSON")
-                            result = response.json()
+                            try:
+                                result = response.json()
+                            except json.JSONDecodeError as e:
+                                logger.error(f"JSON parsing error in response: {e}")
+                                mcp_log(f"[MCP] JSON parsing error: {e}")
+                                mcp_log(f"[MCP] Malformed response (first 200 chars): {response_text[:200]}")
+                                result = {"error": f"JSON parsing error: {str(e)}", "raw_data": response_text[:500]}
 
                         mcp_log(f"[MCP] Success from {endpoint}")
                         mcp_log(f"[MCP] Response keys: {result.keys() if isinstance(result, dict) else 'not dict'}")
@@ -302,16 +321,29 @@ def analyze_medical_document(
                             }
                     elif response.status_code == 404:
                         last_error = f"Endpoint not found: {endpoint}"
+                        logger.error(f"MCP endpoint not found (404): {endpoint}")
                         mcp_log(f"[MCP] 404 response body: {response.text[:500]}")
                         break  # Try next endpoint
+                    elif response.status_code == 401 or response.status_code == 403:
+                        last_error = f"Authentication/Authorization error ({response.status_code}): {endpoint}"
+                        logger.error(f"MCP auth error ({response.status_code}): {endpoint}")
+                        mcp_log(f"[MCP] Auth error response: {response.text[:500]}")
+                        break  # Try next endpoint
+                    elif response.status_code >= 500:
+                        last_error = f"Server error ({response.status_code}): {endpoint}"
+                        logger.error(f"MCP server error ({response.status_code}): {endpoint}")
+                        mcp_log(f"[MCP] Server error response: {response.text[:500]}")
+                        break  # Try next endpoint
                     else:
-                        last_error = f"Status {response.status_code}: {response.text[:200]}"
+                        last_error = f"HTTP error {response.status_code}: {response.text[:200]}"
+                        logger.error(f"MCP HTTP error ({response.status_code}): {endpoint}")
                         mcp_log(f"[MCP] Error response: Status {response.status_code}")
                         mcp_log(f"[MCP] Response body: {response.text[:500]}")
                         break  # Try next endpoint
 
                 except requests.exceptions.Timeout:
                     last_error = f"Timeout after 60s (attempt {retry + 1})"
+                    logger.warning(f"MCP request timeout: attempt {retry + 1}/{max_retries}")
                     mcp_log(f"[MCP] Timeout on attempt {retry + 1}/{max_retries}")
                     if retry < max_retries - 1:
                         wait_time = 5 * (retry + 1)  # 5s, 10s backoff
@@ -319,16 +351,29 @@ def analyze_medical_document(
                         time_module.sleep(wait_time)
                         continue
                     break  # All retries exhausted, try next endpoint
+                except requests.exceptions.SSLError as e:
+                    last_error = f"SSL/TLS error connecting to {endpoint}"
+                    logger.error(f"MCP SSL error: {e}")
+                    mcp_log(f"[MCP] SSL error: {e}")
+                    break  # SSL errors are not retryable, try next endpoint
                 except requests.exceptions.ConnectionError as e:
                     last_error = f"Connection failed to {endpoint}"
+                    logger.error(f"MCP connection error: {e}")
                     mcp_log(f"[MCP] Connection error: {e}")
+                    break  # Try next endpoint
+                except json.JSONDecodeError as e:
+                    last_error = f"Malformed JSON response from {endpoint}"
+                    logger.error(f"MCP JSON decode error: {e}")
+                    mcp_log(f"[MCP] JSON decode error in outer handler: {e}")
                     break  # Try next endpoint
                 except Exception as e:
                     last_error = str(e)
-                    mcp_log(f"[MCP] Exception: {e}")
+                    logger.error(f"MCP unexpected error: {type(e).__name__}: {e}")
+                    mcp_log(f"[MCP] Exception ({type(e).__name__}): {e}")
                     break  # Try next endpoint
 
         # All endpoints failed
+        logger.error(f"All MCP endpoints failed. Last error: {last_error}")
         mcp_log(f"[MCP] All endpoints failed. Last error: {last_error}")
         return {
             "analysis_type": analysis_type,
@@ -339,15 +384,29 @@ def analyze_medical_document(
         }
 
     except requests.exceptions.Timeout:
+        logger.error("MCP server request timed out at outer level")
+        mcp_log(f"[MCP] Outer timeout exception")
         return {
             "analysis_type": analysis_type,
             "status": "error",
             "error": "MCP server request timed out",
             "recommendation": "Try 'comprehensive' or 'basic' analysis type for faster results"
         }
-    except Exception as e:
+    except json.JSONDecodeError as e:
+        logger.error(f"MCP JSON decode error at outer level: {e}")
+        mcp_log(f"[MCP] Outer JSON decode error: {e}")
         return {
             "analysis_type": analysis_type,
             "status": "error",
-            "error": str(e)
+            "error": f"Failed to parse MCP server response: {str(e)}",
+            "recommendation": "Server returned malformed JSON response"
+        }
+    except Exception as e:
+        logger.error(f"MCP unexpected error at outer level: {type(e).__name__}: {e}")
+        mcp_log(f"[MCP] Outer exception ({type(e).__name__}): {e}")
+        return {
+            "analysis_type": analysis_type,
+            "status": "error",
+            "error": f"{type(e).__name__}: {str(e)}",
+            "recommendation": "Check logs for detailed error information"
         }
