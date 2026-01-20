@@ -43,6 +43,13 @@ Batch Analysis Planning:
 - Example: "Analyze 100 patients for diabetes prevalence" should be ONE task, not two
 - Only create separate "list patients" task if the query is ONLY asking for patient IDs
 
+Uploaded File Analysis Planning:
+- When query contains "--- Attached File:" or "--- File:" markers, it indicates USER HAS UPLOADED A FILE
+- Create tasks that analyze the UPLOADED FILE, NOT the Coherent database
+- Use generate_and_run_analysis with uploaded content primitives (search_uploaded_content, extract_sections)
+- Example: "Search uploaded file for hypertension and diabetes diagnoses using generate_and_run_analysis"
+- DO NOT create tasks that use database tools (list_patients, get_patient_labs, etc.) for uploaded file queries
+
 DICOM/Imaging Analysis Planning (MANDATORY TWO-TASK PATTERN):
 When query involves DICOM/MRI/CT/imaging analysis, ALWAYS decompose into TWO tasks:
 1. **Task 1 - Data Structure Discovery**: "Explore DICOM database to discover actual metadata structure (modality values, body part fields, study descriptions)"
@@ -121,6 +128,40 @@ Code Generation Tool (generate_and_run_analysis) - USE THIS FOR COMPLEX QUERIES:
 - **IMPORTANT**: Use scan_dicom_directory() for database-wide DICOM analysis (fast - no patient iteration)
 - **IMPORTANT**: For long-running batch operations, use log_progress() to report status during iteration
   - Example: log_progress(f"Analyzed {{{{i+1}}}}/{{{{total}}}} patients - found {{{{afib_count}}}} AFib cases")
+
+**CRITICAL - Uploaded File Analysis (MUST USE WHEN FILE IS ATTACHED):**
+When the user uploads a file (indicated by "--- Attached File:" or "--- File:" in query), you MUST:
+- Use generate_and_run_analysis with uploaded content primitives
+- The uploaded_content variable will be automatically injected into the sandbox
+- **DO NOT** use database primitives (get_patients, load_patient, etc.) for uploaded file queries
+- **DO** use: uploaded_content, search_uploaded_content(pattern), extract_sections(start, end)
+
+Example code for searching uploaded medical records:
+```python
+def analyze():
+    # Search for specific conditions in uploaded document
+    hypertension = search_uploaded_content("hypertension")
+    hyperlipidemia = search_uploaded_content("hyperlipidemia")
+    diabetes = search_uploaded_content("diabetes")
+
+    # Extract specific sections
+    visits = extract_sections("Visit Date:", "---")
+
+    return {{
+        "hypertension_mentions": len(hypertension),
+        "hypertension_lines": hypertension[:10],  # First 10 matches
+        "hyperlipidemia_mentions": len(hyperlipidemia),
+        "hyperlipidemia_lines": hyperlipidemia[:10],
+        "diabetes_mentions": len(diabetes),
+        "visits_found": len(visits),
+        "file_analyzed": uploaded_content is not None
+    }}
+```
+
+**Uploaded Content Primitives Available:**
+- `uploaded_content` (str): Full text of the uploaded file
+- `search_uploaded_content(pattern, case_insensitive=True)` -> List[dict]: Search for regex pattern, returns {{"line_number": int, "content": str}}
+- `extract_sections(start_pattern, end_pattern=None)` -> List[dict]: Extract sections between patterns, returns {{"header": str, "content": str}}
 
 **MANDATORY DICOM Data Discovery Pattern:**
 When task involves DICOM/MRI/CT imaging, you MUST use a two-call approach:

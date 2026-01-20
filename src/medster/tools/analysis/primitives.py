@@ -792,4 +792,27 @@ log_progress(message: str) -> None
     # Log progress during long-running analysis
     # Use this to report status when iterating through many patients
     # Example: log_progress(f"Processing patient {i+1}/{total}")
+
+# ============================================================================
+# UPLOADED FILE ANALYSIS (Use when user uploads a file instead of database)
+# ============================================================================
+# When user uploads a file, the content is available as 'uploaded_content' variable
+# ALWAYS use these for uploaded files - DO NOT use database primitives for uploaded files!
+
+uploaded_content: str
+    # The full text content of the uploaded file (if available)
+    # Check with: if uploaded_content: ...
+    # Example: lines = uploaded_content.split('\\n')
+
+search_uploaded_content(pattern: str, case_insensitive: bool = True) -> List[Dict]
+    # Search uploaded content for lines matching a regex pattern
+    # Returns: [{"line_number": int, "content": str}]
+    # Example: hypertension_lines = search_uploaded_content("hypertension")
+    # Example: dates = search_uploaded_content(r"\\d{1,2}/\\d{1,2}/\\d{4}")
+
+extract_sections(start_pattern: str, end_pattern: str = None) -> List[Dict]
+    # Extract sections from uploaded content between patterns
+    # Returns: [{"header": str, "content": str}]
+    # Example: visits = extract_sections("Visit Date:", "---")
+    # Example: diagnoses = extract_sections("DIAGNOSIS:", "PLAN:")
 """

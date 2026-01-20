@@ -52,11 +52,15 @@ class CodeGenerationInput(BaseModel):
         description="Natural language description of the analysis to perform. Be specific about what data to collect and how to aggregate it."
     )
     code: str = Field(
-        description=f"Python code to execute using these primitives:\n{PRIMITIVES_SPEC}\nThe code must define a function called 'analyze()' that returns a dict with results."
+        description=f"Python code to execute using these primitives:\n{PRIMITIVES_SPEC}\nThe code must define a function called 'analyze()' that returns a dict with results. If analyzing uploaded file content, use the 'uploaded_content' variable which contains the file text."
     )
     patient_limit: int = Field(
         default=10,  # Reduced from 50 - vision analysis is expensive!
         description="Maximum number of patients to analyze. Keep LOW (5-10) for vision/DICOM analysis to avoid timeouts."
+    )
+    uploaded_content: Optional[str] = Field(
+        default=None,
+        description="Content of an uploaded file to analyze. Available in sandbox as 'uploaded_content' variable. Use this when user uploads a file for analysis instead of querying the database."
     )
 
 
@@ -73,14 +77,83 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def create_sandbox_globals(patient_limit: int) -> dict:
-    """Create a restricted global namespace for code execution."""
+def create_sandbox_globals(patient_limit: int, uploaded_content: Optional[str] = None) -> dict:
+    """Create a restricted global namespace for code execution.
+
+    Args:
+        patient_limit: Max patients for get_patients()
+        uploaded_content: Optional file content uploaded by user for analysis
+    """
 
     def log_progress(message: str):
         """Progress logging function available to generated code."""
         logger.info(message)
 
+    def search_uploaded_content(pattern: str, case_insensitive: bool = True) -> list:
+        """Search uploaded content for lines matching a pattern.
+
+        Args:
+            pattern: Text pattern to search for
+            case_insensitive: Whether to ignore case (default True)
+
+        Returns:
+            List of matching lines with line numbers
+        """
+        if not uploaded_content:
+            return []
+
+        import re
+        flags = re.IGNORECASE if case_insensitive else 0
+        results = []
+        for i, line in enumerate(uploaded_content.split('\n'), 1):
+            if re.search(pattern, line, flags):
+                results.append({"line_number": i, "content": line.strip()})
+        return results
+
+    def extract_sections(start_pattern: str, end_pattern: str = None) -> list:
+        """Extract sections from uploaded content between patterns.
+
+        Args:
+            start_pattern: Pattern marking section start
+            end_pattern: Pattern marking section end (optional, uses next start_pattern if None)
+
+        Returns:
+            List of extracted sections
+        """
+        if not uploaded_content:
+            return []
+
+        import re
+        lines = uploaded_content.split('\n')
+        sections = []
+        current_section = None
+        current_lines = []
+
+        for line in lines:
+            if re.search(start_pattern, line, re.IGNORECASE):
+                if current_section and current_lines:
+                    sections.append({"header": current_section, "content": '\n'.join(current_lines)})
+                current_section = line.strip()
+                current_lines = []
+            elif end_pattern and re.search(end_pattern, line, re.IGNORECASE):
+                if current_section:
+                    sections.append({"header": current_section, "content": '\n'.join(current_lines)})
+                current_section = None
+                current_lines = []
+            elif current_section:
+                current_lines.append(line)
+
+        if current_section and current_lines:
+            sections.append({"header": current_section, "content": '\n'.join(current_lines)})
+
+        return sections
+
     return {
+        # Uploaded Content (if available)
+        "uploaded_content": uploaded_content,
+        "search_uploaded_content": search_uploaded_content,
+        "extract_sections": extract_sections,
+
         # FHIR Data Primitives
         "get_patients": lambda limit=patient_limit: get_patients(limit),
         "load_patient": load_patient,
@@ -153,15 +226,38 @@ def create_sandbox_globals(patient_limit: int) -> dict:
 def generate_and_run_analysis(
     analysis_description: str,
     code: str,
-    patient_limit: int = 50
+    patient_limit: int = 50,
+    uploaded_content: Optional[str] = None
 ) -> dict:
     """
-    Generates and executes custom Python analysis code using FHIR and vision primitives.
+    Generates and executes custom Python analysis code using FHIR/vision primitives OR uploaded file content.
     Use this when existing tools don't support the specific analysis pattern needed.
 
     The code MUST define a function called 'analyze()' that returns a dict.
 
-    Example code structure:
+    **IMPORTANT**: If the user uploaded a file, the content is available as 'uploaded_content' variable.
+    Use search_uploaded_content(pattern) and extract_sections(start, end) to analyze it.
+
+    Example analyzing UPLOADED FILE content:
+    ```
+    def analyze():
+        # Search for specific diagnoses in uploaded medical records
+        hypertension = search_uploaded_content("hypertension")
+        hyperlipidemia = search_uploaded_content("hyperlipidemia")
+
+        # Extract visit sections
+        visits = extract_sections("Visit Date:", "---")
+
+        return {{
+            "hypertension_mentions": len(hypertension),
+            "hyperlipidemia_mentions": len(hyperlipidemia),
+            "hypertension_lines": hypertension[:10],
+            "visits_found": len(visits),
+            "file_analyzed": uploaded_content is not None
+        }}
+    ```
+
+    Example analyzing DATABASE (Coherent Data Set):
     ```
     def analyze():
         patients = get_patients(50)
@@ -173,46 +269,23 @@ def generate_and_run_analysis(
         return {{"summary": results, "count": len(results)}}
     ```
 
-    Example with autonomous vision analysis:
-    ```
-    def analyze():
-        patients = get_patients(10)
-        results = []
-        for pid in patients:
-            # Check for arrhythmia diagnosis
-            bundle = load_patient(pid)
-            conditions = get_conditions(bundle)
-            has_arrhythmia = any('arrhythmia' in c.get('name', '').lower() for c in conditions)
-
-            if has_arrhythmia:
-                # Load and analyze ECG in one step
-                ecg = load_ecg_image(pid)
-                if ecg:
-                    afib_analysis = analyze_image_with_llm(
-                        ecg,
-                        f"Analyze this ECG for patient {{pid}}. Does it show atrial fibrillation pattern? Answer yes or no with key findings."
-                    )
-                    results.append({{"patient": pid, "afib_analysis": afib_analysis}})
-        return {{"afib_results": results}}
-    ```
-
     Available primitives:
+    - UPLOADED FILE: uploaded_content (str), search_uploaded_content(pattern), extract_sections(start, end)
     - FHIR: get_patients, load_patient, get_conditions, get_observations, get_medications
     - Filtering: filter_by_text, filter_by_value
     - Aggregation: count_by_field, group_by_field, aggregate_numeric
-    - Vision Loading: find_patient_images, load_dicom_image, load_ecg_image, get_dicom_metadata
-    - Vision Analysis: analyze_image_with_llm, analyze_multiple_images_with_llm
+    - Vision: find_patient_images, load_dicom_image, load_ecg_image, analyze_image_with_llm
 
-    NOTE: You can now perform complete autonomous vision analysis within generated code!
-    Use analyze_image_with_llm() to analyze images directly in your code without
-    needing a separate tool call.
+    NOTE: When user uploads a file, ALWAYS use uploaded_content/search_uploaded_content instead of database queries!
     """
     try:
         logger.info(f"Starting code execution: {analysis_description}")
         logger.info(f"Patient limit: {patient_limit}")
+        if uploaded_content:
+            logger.info(f"Uploaded content available: {len(uploaded_content)} characters")
 
-        # Create restricted sandbox
-        sandbox_globals = create_sandbox_globals(patient_limit)
+        # Create restricted sandbox with uploaded content if available
+        sandbox_globals = create_sandbox_globals(patient_limit, uploaded_content)
         sandbox_locals = {}
 
         # Execute the generated code

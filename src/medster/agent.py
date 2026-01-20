@@ -1,4 +1,5 @@
-from typing import List
+from typing import List, Optional
+import re
 
 from langchain_core.messages import AIMessage
 
@@ -27,6 +28,27 @@ class Agent:
         self.logger = Logger()
         self.max_steps = max_steps            # global safety cap
         self.max_steps_per_task = max_steps_per_task
+        self.uploaded_content: Optional[str] = None  # Stores uploaded file content for code generation
+        self.uploaded_filename: Optional[str] = None  # Stores uploaded filename
+
+    def _extract_uploaded_content(self, query: str) -> tuple[Optional[str], Optional[str]]:
+        """Extract uploaded file content from query if present.
+
+        Returns:
+            Tuple of (content, filename) or (None, None) if no uploaded content
+        """
+        # Pattern: --- Attached File: filename --- or --- File: filename ---
+        # Content follows until [... FILE TRUNCATED or end of string
+        pattern = r'---\s*(?:Attached\s+)?File:\s*([^-\n]+)\s*---\s*([\s\S]+?)(?:\[\.\.\.\s*FILE TRUNCATED|$)'
+        match = re.search(pattern, query)
+
+        if match:
+            filename = match.group(1).strip()
+            content = match.group(2).strip()
+            self.logger._log(f"Extracted uploaded content: {filename} ({len(content)} chars)")
+            return content, filename
+
+        return None, None
 
     # ---------- task planning ----------
     @show_progress("Planning clinical analysis...", "Tasks planned")
@@ -183,6 +205,11 @@ Task Plan:
         """
         self.logger.log_user_query(query)
 
+        # Extract uploaded file content if present in query
+        self.uploaded_content, self.uploaded_filename = self._extract_uploaded_content(query)
+        if self.uploaded_content:
+            self.logger._log(f"📎 Detected uploaded file: {self.uploaded_filename}")
+
         step_count = 0
         last_actions = []
         task_outputs = []
@@ -251,6 +278,11 @@ Task Plan:
                         continue
 
                     optimized_args = self.optimize_tool_args(tool_name, initial_args, task.description)
+
+                    # Inject uploaded_content for generate_and_run_analysis if file was uploaded
+                    if tool_name == "generate_and_run_analysis" and self.uploaded_content:
+                        optimized_args["uploaded_content"] = self.uploaded_content
+                        self.logger._log(f"📎 Injecting uploaded content ({len(self.uploaded_content)} chars) into {tool_name}")
 
                     action_sig = f"{tool_name}:{optimized_args}"
 
