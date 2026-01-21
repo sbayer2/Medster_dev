@@ -41,6 +41,10 @@ steps:
       - 'ANTHROPIC_API_KEY=anthropic-api-key:latest'
       - '--memory'
       - '2Gi'
+      - '--cpu'
+      - '2'
+      - '--timeout'
+      - '900'
       - '--port'
       - '8000'
 
