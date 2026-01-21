@@ -8,12 +8,20 @@ An autonomous agent for deep clinical case analysis, inspired by [Dexter](https:
 
 Medster "thinks, plans, and learns as it works" - performing clinical analysis through task planning, self-reflection, and real-time medical data. It leverages SYNTHEA/FHIR data sources, supports multimodal analysis (DICOM, ECG), and can analyze uploaded clinical documents.
 
-### Healthcare Data Notice
+### Healthcare Data Compliance
 
-**Claude Sonnet 4.5 is FDA-approved for healthcare applications.** Medster can process real patient health information (PHI) without requiring de-identification. When using with real patient data:
-- Ensure HIPAA compliance for your organization
-- Follow your institution's data handling policies
-- This capability is intended for legitimate clinical workflows
+**Anthropic offers HIPAA-ready infrastructure** for Claude when used with appropriate Business Associate Agreements (BAAs). This means Medster can be configured for workflows involving protected health information (PHI) when proper compliance measures are in place.
+
+**Important clarifications:**
+- Claude is **not** FDA-approved as a medical device
+- HIPAA compliance requires a BAA between your organization and Anthropic
+- This is a research tool, not a certified clinical decision support system
+
+**When using with real patient data:**
+- Execute a BAA with Anthropic for HIPAA-covered workflows
+- Follow your institution's data handling and privacy policies
+- Ensure appropriate access controls and audit logging
+- Always have qualified clinicians review AI-generated analysis
 
 ## Core Capabilities
 
